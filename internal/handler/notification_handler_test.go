@@ -1675,3 +1675,20 @@ func TestSplitNotificationChannels_LeavesContextUntouchedWhenAbsent(t *testing.T
 		assert.Nil(t, channels, body)
 	}
 }
+
+func TestWithDeadlineReserve(t *testing.T) {
+	deadline := time.Now().Add(time.Minute)
+	parent, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	ctx, cancelReserve := withDeadlineReserve(parent, 5*time.Second)
+	defer cancelReserve()
+	got, ok := ctx.Deadline()
+	require.True(t, ok)
+	assert.Equal(t, deadline.Add(-5*time.Second), got)
+
+	unbounded, cancelUnbounded := withDeadlineReserve(context.Background(), 5*time.Second)
+	defer cancelUnbounded()
+	_, ok = unbounded.Deadline()
+	assert.False(t, ok, "no Lambda deadline, no cutoff")
+}
