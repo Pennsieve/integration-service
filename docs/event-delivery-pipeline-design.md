@@ -26,7 +26,7 @@ its DLQ still have the 30s default visibility timeout, below the 60s Lambda time
 are timing out *and* being redelivered while still running, which multiplies the load. #156
 addresses both (webhook deadline plus visibility timeout). What the invocations spend the 60s on
 (slow webhook receivers vs pre-webhook DB work) is not yet established; follow-up tickets cover
-this. This design addresses the remaining problem: with a slow receiver, #156 drops undelivered
+this, and `docs/event-consumer-dlq-root-cause.md` has the full evidence and the queries still to run. This design addresses the remaining problem: with a slow receiver, #156 drops undelivered
 webhooks at the deadline.
 
 ## 2. Goals / non-goals
