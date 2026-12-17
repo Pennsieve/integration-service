@@ -3,7 +3,11 @@ resource "aws_sqs_queue" "event_integration_queue" {
   name                       = "${var.environment_name}-event-integration-queue-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
   message_retention_seconds  = 86400
 #  receive_wait_time_seconds  = 1
-#  visibility_timeout_seconds = 3600
+  # AWS recommends 6x the consumer Lambda's timeout. Left at the 30s default
+  # (below the 60s timeout), a batch still being processed became visible
+  # again and was received again, each receive counting toward
+  # maxReceiveCount and so toward the DLQ.
+  visibility_timeout_seconds = 6 * aws_lambda_function.event_integration_consumer_lambda.timeout
   kms_master_key_id          = "alias/${var.environment_name}-event-integration-queue-key-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
   redrive_policy             = "{\"deadLetterTargetArn\":\"${aws_sqs_queue.event_integration_deadletter_queue.arn}\",\"maxReceiveCount\":3}"
 }

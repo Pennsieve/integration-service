@@ -419,8 +419,13 @@ Delivered by the **integration-service** event lambda (Go). Per matching event:
   does **not** currently include `eventDetail`.)
 - **Body (Slack URLs, prefix `https://hooks.slack.com/`):** `{"text":"<envelope JSON as string>"}`.
 - **One POST per (url, event)** — not batched.
-- **Timeout:** 250ms **connect** timeout only (read time unbounded).
-- **Retries:** up to 3, backoff `2s * attempt + jitter`, sequential.
+- **Timeout:** 250ms connect timeout, 10s for the whole request.
+- **Retries:** up to 3 on a transport error, 5xx, 408 or 429, with backoff `2s * attempt + jitter`.
+  Any other 4xx isn't retried.
+- **Ordering and concurrency:** up to 10 URLs are sent to at once; each URL gets its events one
+  at a time, in order.
+- **Deadline:** delivery stops 5s before the consumer Lambda's timeout. Events not yet sent by
+  then are logged (`webhook deadline reached`) and dropped, so the SQS batch still succeeds.
 
 > ⚠️ **No outbound authentication is sent.** No `secret`, HMAC signature, or bearer token is
 > attached to the outbound POST — despite the `secret` field being collected at create time.
@@ -475,18 +480,20 @@ These are real behaviors of the current code, worth knowing before relying on th
    only carries `organizationId/datasetId/eventCategory/eventType` — so the detail payload is
    **not forwarded** to your endpoint.
 
-5. **Delivery failures are swallowed** — exhausted retries are logged only; the SQS batch
-   still succeeds, so **no DLQ redelivery** for delivery failures (only parse failures DLQ).
+5. **Delivery failures are swallowed** — exhausted retries, and events still unsent at the
+   delivery deadline, are logged only; the SQS batch still succeeds, so there is **no DLQ
+   redelivery** for delivery failures. (Before the deadline existed, a slow or failing receiver
+   could run the Lambda into its timeout, and the batch went to the DLQ.)
 
 6. **No delivery statistics persisted.** Despite a `webhook_statistics` table existing in
    pennsieve-api's schema, integration-service does **not** write it. Success/failure is only
    in CloudWatch logs.
 
-7. **Whole-batch failure on any malformed record** during SNS/SQS parse (a per-record
-   skip-and-log is a TODO).
+7. **Malformed records are skipped**, not failed: each is logged with `SKIPPED_EVENT_RECORD`,
+   which a CloudWatch alarm counts.
 
-8. **Sequential delivery** — retries `time.Sleep` block the whole batch (parallelism is a
-   TODO).
+8. **Sequential per URL** — one URL's events go one at a time, so a slow receiver delays only
+   its own events (up to the delivery deadline).
 
 9. **`update` quirks** — `hasAccess` is accepted but not applied on `PUT /webhooks/{id}`;
    changing `displayName` regenerates the `name` slug.

@@ -21,6 +21,24 @@ var (
 	emailSender     email.Sender
 )
 
+// webhookDeadlineReserve is how long before the Lambda's deadline webhook
+// delivery is cut off, leaving time to return. An invocation that times out
+// fails its whole SQS batch, which is then redelivered (re-sending every
+// webhook in it) until it lands in the DLQ; webhooks not sent by the cutoff
+// are logged and dropped instead.
+const webhookDeadlineReserve = 5 * time.Second
+
+// withDeadlineReserve returns a context that ends reserve before ctx's
+// deadline. A ctx without a deadline (local runs, tests) is returned
+// cancellable but otherwise unbounded.
+func withDeadlineReserve(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline.Add(-reserve))
+}
+
 func Handler(ctx context.Context, events map[string]interface{}) (map[string]interface{}, error) {
 	aws.AwsOnce.Do(func() {
 		aws.InitAWS(ctx)
@@ -51,7 +69,9 @@ func Handler(ctx context.Context, events map[string]interface{}) (map[string]int
 	notification_generator.Generate(ctx, mappedEvents, emailSender)
 
 	webhookMessages := webhook_mapper.MapWebhookMessages(ctx, mappedEvents, forceRefresh)
-	webhook_sender.BroadcastMessages(ctx, webhookMessages)
+	sendCtx, cancel := withDeadlineReserve(ctx, webhookDeadlineReserve)
+	defer cancel()
+	webhook_sender.BroadcastMessages(sendCtx, webhookMessages)
 
 	return events, nil
 }

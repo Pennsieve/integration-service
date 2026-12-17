@@ -19,10 +19,15 @@ import (
 )
 
 var (
-	env       = os.Getenv("ENV")
-	dbPool    *sql.DB
-	dbOnce    sync.Once
-	dbInitErr error
+	env    = os.Getenv("ENV")
+	dbPool *sql.DB
+	// dbMu guards dbPool's initialization. A failed initDB isn't cached: the
+	// next call tries again, so one transient failure (SSM throttling or a
+	// refused connection during a burst of cold starts) doesn't break the
+	// execution environment for every invocation it serves afterwards.
+	dbMu sync.Mutex
+	// initDBFunc is initDB; a var so tests can stub it.
+	initDBFunc = initDB
 )
 
 const (
@@ -47,6 +52,7 @@ func initDB(ctx context.Context) error {
 	db.SetConnMaxLifetime(dbConnMaxLifetime)
 
 	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
 		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
@@ -90,15 +96,20 @@ func openDB(ctx context.Context, dbname string) (*sql.DB, error) {
 }
 
 func SetPoolForTest(pool *sql.DB) {
+	dbMu.Lock()
+	defer dbMu.Unlock()
 	dbPool = pool
-	dbOnce.Do(func() {})
 }
 
+// EnsureDB initializes the connection pool once per execution environment.
+// A failed attempt is returned and retried on the next call.
 func EnsureDB(ctx context.Context) error {
-	dbOnce.Do(func() {
-		dbInitErr = initDB(ctx)
-	})
-	return dbInitErr
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	if dbPool != nil {
+		return nil
+	}
+	return initDBFunc(ctx)
 }
 
 func Query(ctx context.Context, command string) ([]models.WebhookRecord, error) {
